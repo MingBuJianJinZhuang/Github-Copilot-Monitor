@@ -15,7 +15,7 @@
 
 [Copilot 额度监控 · Streamlit](https://app-copilot-monitor-adymgqt4yvi8wh6gvawcc5.streamlit.app/)
 
-在线示例使用 Streamlit Cloud 部署。首次访问时需要输入自己的 GitHub 用户名和 Personal Access Token；项目不会提供或代为收集访问者的 Token。在线示例与本地部署使用相同的登录、额度查询和历史数据展示流程，实际可读取的数据取决于当前 GitHub 账户的 Copilot 权限和 Token 权限。
+在线示例部署在 Streamlit Cloud。登录时，Personal Access Token 会通过 HTTPS 发送给部署服务器，由服务器在会话中使用并转发给 GitHub。仅在信任部署方时输入短期、最小权限的 Token。需要自行控制凭据时，请本地运行。
 
 ## 项目结构
 
@@ -111,8 +111,8 @@ python -m pip install -r requirements.txt
 - 选择与使用者所在区域和部署环境相适合的项目区域；项目创建后通常不能直接更换区域。
 - 保存好项目 URL 和密钥。项目 URL 可以用于连接配置，但密钥必须保密。
 - 生产环境建议使用服务端密钥，并只通过 Streamlit Secrets 配置；不要把密钥写入 Python 文件、README、截图或提交记录。
-- `SUPABASE_SERVICE_ROLE_KEY` 具有较高权限，会绕过部分 RLS（Row Level Security）策略。必须避免泄露，不能放在前端代码、浏览器脚本或公开仓库中。
-- 如果改用 anon key，必须根据实际用户隔离需求配置 RLS；否则可能无法写入，或造成不同用户之间的数据访问风险。
+- `SUPABASE_SERVICE_ROLE_KEY` 具有较高权限，会绕过行级安全（RLS）。必须避免泄露，不能放在前端代码、浏览器脚本或公开仓库中。
+- 使用下方建表和授权方式时，后端需要服务端密钥。前端和公开客户端无权直接读写历史表。
 - 下面的表使用 `(record_date, username)` 和 `(record_date, username, model_name)` 作为联合主键，不能省略，否则 `upsert` 无法按预期去重。
 - `record_date` 应使用 `date` 类型，额度字段应使用 `double precision` 或其他能够保存小数的数值类型。
 - 执行 SQL 后，请确认两张表已成功创建，并检查表名、列名和联合主键与下面定义完全一致。
@@ -134,9 +134,16 @@ create table if not exists model_daily_usage (
   used_credits double precision not null default 0,
   primary key (record_date, username, model_name)
 );
+
+alter table public.total_daily_usage enable row level security;
+alter table public.model_daily_usage enable row level security;
+revoke all privileges on table public.total_daily_usage, public.model_daily_usage
+  from public, anon, authenticated;
+grant select, insert, update, delete
+  on table public.total_daily_usage, public.model_daily_usage to service_role;
 ```
 
-如果启用了 RLS，请根据部署方式配置对应策略。使用服务端密钥时仍应严格保护密钥；不要为了排查问题而把数据库设置为完全公开。
+已有部署也要执行上面的 `alter table`、`revoke` 和 `grant`。在测试环境确认服务端仍可读写历史，且匿名和普通认证角色都无法直接访问两张表。现有项目如有其他消费者，请先核对访问依赖。见 [Supabase 行级安全文档](https://supabase.com/docs/guides/database/postgres/row-level-security)。
 
 在项目根目录创建 `.streamlit/secrets.toml`。该文件已被 `.gitignore` 忽略，不要提交到 Git：
 
@@ -145,7 +152,7 @@ SUPABASE_URL = "https://your-project.supabase.co"
 SUPABASE_SERVICE_ROLE_KEY = "your-supabase-service-role-key"
 ```
 
-代码也兼容 `SUPABASE_KEY`、`SUPABASE_ANON_KEY` 或 `[supabase]` 配置块，但建议使用服务端密钥并妥善保护。
+配置项名称可兼容 `SUPABASE_KEY` 或 `[supabase]`，但值仍应为服务端密钥。
 
 ## 启动应用
 
@@ -177,14 +184,14 @@ streamlit run backend\app.py
 2. 识别从本月 1 日到昨天之间缺失的日期；
 3. 只请求这些缺失日期；
 4. 跳过已经存在的日期；
-5. 将缺失日期的累计用量接续到已有历史数据之后。
+5. 取齐全部缺失日期的结果后，尝试把累计用量接续到已有历史数据。回填值由每日账单用量推算，和实时配额快照的计量口径可能不同。
 
 因此，如果某天没有打开应用，只会补齐缺失日期，不会重复覆盖已有日期。
 
 ## 缓存、离线模式和日志
 
-- GitHub API 数据默认缓存 15 分钟。
-- GitHub 请求失败时，如果 Supabase 中存在历史快照，页面会切换到离线模式。
+- GitHub API 数据默认在服务端按账号缓存 15 分钟。缓存文件可能包含个人用量，禁止提交到 Git。
+- GitHub 请求失败时，如果能从 Supabase 读取历史快照，页面会显示历史数据。该模式仍需要连接部署服务器和 Supabase。
 - 日志写入 `backend/app.log`，同时输出到控制台。
 - 日志初始化是幂等的，Streamlit 重载不会重复添加日志处理器。
 - Token 不应出现在日志、截图、提交记录或公开 issue 中。

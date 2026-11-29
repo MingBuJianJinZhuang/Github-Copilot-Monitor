@@ -10,6 +10,8 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from dotenv import load_dotenv
 
+from core_logic import aggregate_model_usage
+
 load_dotenv()
 
 
@@ -159,20 +161,16 @@ def fetch_daily_usage_backfill(
         try:
             response = requests.get(url, headers=Headers, params=params, timeout=30)
             if not response.ok:
-                logger.error(f"请求失败: {response.status_code} - {response.text}")
+                logger.error("回填请求失败：HTTP %s", response.status_code)
                 continue
             day_data = response.json()
-            items = day_data.get("usageItems", [])
-            daily_total_usage = 0.0
-            daily_model_usage = {}
-
-            for item in items:
-                if item.get("product", "").lower() not in ["copilot", "github copilot"]:
-                    continue  # 只统计 Copilot 产品的使用量
-                model = item.get("model") or "unknown"
-                quantity = float(item.get("grossQuantity", 0))
-                daily_total_usage += quantity
-                daily_model_usage[model] = daily_model_usage.get(model, 0.0) + quantity
+            if not isinstance(day_data.get("usageItems"), list):
+                logger.warning("回填响应缺少用量列表：%s", params)
+                continue
+            models, daily_total_usage = aggregate_model_usage(day_data)
+            daily_model_usage = {
+                model: stats["gross_quantity"] for model, stats in models.items()
+            }
 
             date_str = f"{year}-{month:02d}-{day:02d}"
             daily_results[date_str] = {

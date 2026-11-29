@@ -138,7 +138,7 @@ def render_dashboard(current_user: str, current_token: str) -> None:
                         current_token,
                         missing_days,
                     )
-                    if backfill_data:
+                    if backfill_data and len(backfill_data) == len(missing_days):
                         database.backfill_history(
                             backfill_data,
                             current_user,
@@ -163,7 +163,7 @@ def render_dashboard(current_user: str, current_token: str) -> None:
                         )
                         st.session_state[backfill_result_key] = {
                             "status": "empty",
-                            "message": "暂无数据或回填失败。",
+                            "message": "未取齐缺失日期的数据，本次未写入，请稍后重试。",
                         }
                 except Exception:
                     logger.exception("回填历史数据发生异常。")
@@ -199,28 +199,29 @@ def render_dashboard(current_user: str, current_token: str) -> None:
             logger.error(f"数据获取失败，且无历史缓存可用：{error}")
             st.stop()
         else:
-            # 防重复落库：Streamlit 每次交互都会 rerun，这里用 session_state 记录
-            # “本次快照是否已经写过”，同一天内相同数据的重复渲染不再重复打 Supabase。
-            snapshot_key = f"snapshot_saved_{current_user}"
-            snapshot_id = f"{update_time_str}|{quota_info['included_credits']}"
-            if st.session_state.get(snapshot_key) == snapshot_id:
-                logger.info("同一份数据快照本会话已保存过，跳过重复写入。")
-            else:
-                try:
-                    database.save_daily_usage(
-                        included_credits=quota_info['included_credits'],
-                        used_credits=quota_info['included_credits'] - quota_info['remaining_credits'],
-                        remaining_credits=quota_info['remaining_credits'],
-                        model_usage=current_models_usage,
-                        username=current_user,
-                    )
-                    st.session_state[snapshot_key] = snapshot_id
-                    # 新快照写入后，历史缓存已过期，清掉以让趋势图读到今天的数据
-                    clear_history_cache()
-                    logger.info("实时数据已成功保存到数据库。")
-                except Exception as e:
-                    logger.exception("实时数据已获取，但保存到数据库失败。")
-                    st.toast(f"实时数据已获取，但数据库保存失败：{e}", icon="⚠️")
+            if data_source == "live":
+                # 防重复落库：Streamlit 每次交互都会 rerun，这里用 session_state 记录
+                # “本次快照是否已经写过”，同一天内相同数据的重复渲染不再重复打 Supabase。
+                snapshot_key = f"snapshot_saved_{current_user}"
+                snapshot_id = f"{update_time_str}|{quota_info['included_credits']}"
+                if st.session_state.get(snapshot_key) == snapshot_id:
+                    logger.info("同一份数据快照本会话已保存过，跳过重复写入。")
+                else:
+                    try:
+                        database.save_daily_usage(
+                            included_credits=quota_info['included_credits'],
+                            used_credits=quota_info['included_credits'] - quota_info['remaining_credits'],
+                            remaining_credits=quota_info['remaining_credits'],
+                            model_usage=current_models_usage,
+                            username=current_user,
+                        )
+                        st.session_state[snapshot_key] = snapshot_id
+                        # 新快照写入后，历史缓存已过期，清掉以让趋势图读到今天的数据
+                        clear_history_cache()
+                        logger.info("实时数据已成功保存到数据库。")
+                    except Exception as e:
+                        logger.exception("实时数据已获取，但保存到数据库失败。")
+                        st.toast(f"实时数据已获取，但数据库保存失败：{e}", icon="⚠️")
 
     # ================= 顶部状态与指标提示 =================
     if data_source == "offline":

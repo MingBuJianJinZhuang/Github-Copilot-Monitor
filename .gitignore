@@ -22,3 +22,6 @@ __pycache__/
 
 # Streamlit 配置文件（包含敏感信息）
 .streamlit/secrets.toml
+# 本地用量缓存与文档备份
+backend/copilot_usage_cache_*.json
+.backup/

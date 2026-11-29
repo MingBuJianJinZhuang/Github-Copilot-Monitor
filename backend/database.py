@@ -1,4 +1,5 @@
 import logging
+from calendar import monthrange
 from datetime import date
 from typing import Any
 
@@ -132,11 +133,12 @@ def save_daily_usage(
 
 def get_total_usage_history(years: int, months: int, username: str):
     """获取当前用户的总额度历史记录。"""
-    month_str = f"{years:04d}-{months:02d}"
+    first_day = date(years, months, 1).isoformat()
+    last_day = date(years, months, monthrange(years, months)[1]).isoformat()
     response = _get_supabase_client().table("total_daily_usage").select(
         "record_date,used_credits"
-    ).eq("username", username).like(
-        "record_date", f"{month_str}%"
+    ).eq("username", username).gte("record_date", first_day).lte(
+        "record_date", last_day
     ).order("record_date").execute()
     return [
         (row["record_date"], row["used_credits"])
@@ -146,11 +148,12 @@ def get_total_usage_history(years: int, months: int, username: str):
 
 def get_model_usage_history(years: int, months: int, username: str):
     """获取当前用户的模型用量历史记录。"""
-    month_str = f"{years:04d}-{months:02d}"
+    first_day = date(years, months, 1).isoformat()
+    last_day = date(years, months, monthrange(years, months)[1]).isoformat()
     response = _get_supabase_client().table("model_daily_usage").select(
         "record_date,model_name,used_credits"
-    ).eq("username", username).like(
-        "record_date", f"{month_str}%"
+    ).eq("username", username).gte("record_date", first_day).lte(
+        "record_date", last_day
     ).order("record_date").execute()
     return [
         (row["record_date"], row["model_name"], row["used_credits"])

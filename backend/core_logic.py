@@ -137,6 +137,7 @@ def aggregate_model_usage(usage_data: dict):
             if item.get("product", "").lower() not in {
                 "copilot",
                 "copilot ai credits",
+                "github copilot",
             }:
                 continue
     
