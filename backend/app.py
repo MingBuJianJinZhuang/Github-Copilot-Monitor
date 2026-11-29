@@ -3,7 +3,6 @@ import logging
 import streamlit as st
 
 import authenticate
-import database
 from dashboard import render_dashboard
 from logger_setup import setup_logger
 
@@ -31,8 +30,7 @@ with st.sidebar:
     if st.button("🚪 退出登录"):
         authenticate.logout()
 
-# 初始化数据库并渲染仪表盘
-database.initialize_database(current_user)
+# 渲染仪表盘
 render_dashboard(current_user, current_token)
 
 # streamlit run backend/app.py

@@ -1,53 +1,38 @@
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
 import logging
 
 import streamlit as st
 
 import database
 from api_client import fetch_daily_usage_backfill, get_copilot_data
-from core_logic import (
-    aggregate_model_usage,
-    build_desktop_payload,
-    calculate_quota_status,
-    empty_quota_info,
-)
 
 logger = logging.getLogger(__name__)
 
-HISTORY_CACHE_TTL = 300
+BILLING_CACHE_TTL = timedelta(minutes=15)
 
 
 @dataclass
 class DashboardData:
-    quota_info: dict
+    quota_info: dict | None
     models: dict
     total_gross: float
-    desktop_payload: dict
     current_models_usage: dict
     update_time_str: str
     data_source: str
-    error_message: str = ""
+    collected_at: datetime | None = None
 
 
 class DashboardDataUnavailable(RuntimeError):
     """当无法获取到有效的 dashboard 数据时抛出此异常。"""
 
 
-@st.cache_data(ttl=HISTORY_CACHE_TTL, show_spinner=False)
 def load_total_usage_history(year: int, month: int, username: str):
     return database.get_total_usage_history(year, month, username)
 
 
-@st.cache_data(ttl=HISTORY_CACHE_TTL, show_spinner=False)
 def load_model_usage_history(year: int, month: int, username: str):
     return database.get_model_usage_history(year, month, username)
-
-
-def clear_history_cache() -> None:
-    """清除历史数据缓存，确保下次获取时从数据库重新拉取。"""
-    load_total_usage_history.clear()
-    load_model_usage_history.clear()
 
 
 def fetch_backfill_data(
@@ -63,75 +48,70 @@ def fetch_backfill_data(
 def load_dashboard_data(
     current_user: str, current_token: str, force_refresh: bool
 ) -> DashboardData:
-    """获取实时 dashboard 数据，若失败则尝试使用离线数据。"""
+    """会话内缓存已解析的用量。账单失败时回退到已保存的历史。"""
+    now = datetime.now().astimezone()
+    cached = st.session_state.get("copilot_dashboard")
+    if cached:
+        account, data = cached
+        if (
+            not force_refresh
+            and account == current_user
+            and data.collected_at.date() == now.date()
+            and timedelta(0) <= now - data.collected_at < BILLING_CACHE_TTL
+        ):
+            return replace(data, data_source="cache")
+    st.session_state.pop("copilot_dashboard", None)
     try:
-        api_data, usage_data = get_copilot_data(
-            force_refresh=force_refresh,
-            username=current_user,
-            token=current_token,
-        )
-        quota_info = calculate_quota_status(api_data)
-        models, total_gross = aggregate_model_usage(usage_data)
-        return DashboardData(
-            quota_info=quota_info,
-            models=models,
-            total_gross=total_gross,
-            desktop_payload=build_desktop_payload(quota_info, models, total_gross),
-            current_models_usage={
-                model: stats["gross_quantity"] for model, stats in models.items()
-            },
-            update_time_str=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            data_source="live",
-        )
+        quota, models, total = get_copilot_data(current_user, current_token, now.date())
     except Exception as error:
-        logger.exception("获取实时 dashboard 数据失败，尝试使用离线数据。")
-        latest_total_usage = database.get_latest_total_usage(current_user)
-        if not latest_total_usage:
-            raise DashboardDataUnavailable(str(error)) from error
-
-        record_date, included_credits, used_credits, remaining_credits = (
-            latest_total_usage
-        )
-        latest_models_date = database.get_latest_model_usage(
-            current_user, record_date
-        )
-        quota_info = empty_quota_info()
-        quota_info.update(
-            {
-                "included_credits": included_credits,
-                "remaining_credits": remaining_credits,
-                "used_credits": used_credits,
-                "plan": "unknown",
-            }
-        )
-
-        models = {}
-        total_gross = sum(item[1] for item in (latest_models_date or []))
-        for model_name, model_used in latest_models_date or []:
-            models[model_name] = {
-                "gross_quantity": model_used,
-                "net_quantity": model_used,
-                "gross_amount": 0.0,
-                "net_amount": 0.0,
-                "percentage": (
-                    model_used / total_gross * 100 if total_gross > 0 else 0
-                ),
-            }
-
-        return DashboardData(
-            quota_info=quota_info,
+        logger.warning("GitHub 账单暂不可用 (%s)", type(error).__name__)
+    else:
+        data = DashboardData(
+            quota_info=quota,
             models=models,
-            total_gross=total_gross,
-            desktop_payload={
-                "status": "offline",
-                "message": "数据来源于历史缓存",
-                "quota": quota_info,
-                "models": models,
-            },
+            total_gross=total,
             current_models_usage={
                 model: stats["gross_quantity"] for model, stats in models.items()
             },
-            update_time_str=f"历史缓存数据 (日期: {record_date})",
-            data_source="offline",
-            error_message=str(error),
+            update_time_str=now.strftime("%Y-%m-%d %H:%M:%S %Z"),
+            data_source="live",
+            collected_at=now,
         )
+        st.session_state["copilot_dashboard"] = (current_user, data)
+        return data
+
+    try:
+        history = load_total_usage_history(now.year, now.month, current_user)
+        latest_quota = database.get_latest_total_usage(current_user)
+        if not history and not latest_quota:
+            raise DashboardDataUnavailable("无法读取账单或历史数据。")
+        quota = None
+        if latest_quota:
+            record_date, included, used, remaining = latest_quota
+            quota = {
+                "included_credits": included,
+                "used_credits": used,
+                "remaining_credits": remaining,
+                "plan": "未知",
+                "reset_time_text": "未知",
+                "remaining_time_text": "未知",
+                "snapshot_date": record_date,
+            }
+        if history:
+            bill_date, total = history[-1]
+            model_usage = dict(database.get_latest_model_usage(current_user, bill_date))
+            updated = f"账单日期 {bill_date}"
+        else:
+            total, model_usage = 0.0, {}
+            updated = "当月无可用账单快照"
+        models = {
+            name: {
+                "gross_quantity": amount, "gross_amount": None,
+                "percentage": amount / total * 100 if total else 0,
+            }
+            for name, amount in model_usage.items()
+        }
+        return DashboardData(quota, models, total, model_usage, updated, "offline")
+    except Exception as error:
+        logger.warning("历史数据暂不可用 (%s)", type(error).__name__)
+        raise DashboardDataUnavailable("无法读取账单或历史数据。") from None

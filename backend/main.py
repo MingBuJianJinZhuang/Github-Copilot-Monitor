@@ -1,12 +1,12 @@
 import json
 import sys
+from datetime import date
 
 from logger_setup import setup_logger
 from api_client import get_copilot_data
 from core_logic import (
-    aggregate_model_usage,
     build_desktop_payload,
-    calculate_quota_status,
+    empty_quota_info,
 )
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -15,15 +15,14 @@ if hasattr(sys.stdout, "reconfigure"):
 setup_logger()
 
 
-def main():
+def main(username: str, token: str):
     # 1. 获取原始数据
-    api_data, usage_data = get_copilot_data()
+    quota_info, models, total_gross = get_copilot_data(username, token, date.today())
 
     # 2. 计算配额与时间信息
-    quota_info = calculate_quota_status(api_data)
+    quota_info = quota_info or empty_quota_info()
 
     # 3. Build a desktop-client-friendly JSON response.
-    models, total_gross = aggregate_model_usage(usage_data)
     print(json.dumps(
         build_desktop_payload(quota_info, models, total_gross),
         ensure_ascii=False,
@@ -31,4 +30,4 @@ def main():
     ))
 
 # if __name__ == "__main__":
-#     main()
+#     main(username, token)

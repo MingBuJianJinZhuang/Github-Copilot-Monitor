@@ -6,7 +6,7 @@ import requests
 # 获取当前模块的 logger
 logger = logging.getLogger(__name__)
 
-def verify_github_credentials(username: str, token: str) -> bool:
+def verify_github_credentials(username: str, token: str) -> tuple[bool, str]:
     """
     通过 GitHub API 验证 Token 是否有效，并检查其归属是否与输入的用户名一致
     """
@@ -32,11 +32,11 @@ def verify_github_credentials(username: str, token: str) -> bool:
             return False, f"❌ GitHub API 返回未知状态码: {resp.status_code}"
         
     except requests.exceptions.Timeout:
-        logger.exception("GitHub 凭证验证超时")
+        logger.warning("GitHub 凭证验证超时")
         return False, "⏳ 连接 GitHub 超时，请检查网络后重试。"
     except Exception as e:
-        logger.exception("GitHub 凭证验证发生异常")
-        return False, f"❌ 验证过程中发生异常: {e}"
+        logger.warning("GitHub 凭证验证失败 (%s)", type(e).__name__)
+        return False, "GitHub 凭证验证暂不可用。"
 
     
 def is_authenticated() -> bool:
@@ -108,7 +108,7 @@ def render_login_page():
                     st.rerun()
                 else:
                     st.error(error_msg)
-                    logger.error(f"用户登录失败: {error_msg}")
+                    logger.info("GitHub 凭证验证未通过")
     st.stop()
 
 

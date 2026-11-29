@@ -78,7 +78,9 @@ def calculate_quota_status(api_data: dict):
         **empty_quota_info(),
         "plan": plan or "未知",
         "account_status": account_status,
-        "all_quotas": quota_snapshots,
+        "all_quotas": {key: quota[key] for key in (
+            "entitlement", "quota_limit", "limit", "remaining", "quota_remaining"
+        ) if key in quota},
         "included_credits": included_credits,
         "remaining_credits": remaining_credits,
         "used_credits": max(included_credits - remaining_credits, 0),

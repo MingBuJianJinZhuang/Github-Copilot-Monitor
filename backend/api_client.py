@@ -1,16 +1,12 @@
-import json
 import logging
-import os
 import time
 import requests
 import calendar
-import streamlit as st
 
-from datetime import date, datetime, timedelta, timezone
-from pathlib import Path
+from datetime import date
 from dotenv import load_dotenv
 
-from core_logic import aggregate_model_usage
+from core_logic import aggregate_model_usage, calculate_quota_status
 
 load_dotenv()
 
@@ -18,96 +14,38 @@ load_dotenv()
 # 获取当前模块的 logger
 logger = logging.getLogger(__name__)
 
-# API_CACHE_FILE = Path(__file__).with_name(f"copilot_usage_cache_{USERNAME}.json")
-CACHE_TTL = timedelta(minutes=15)
-"""缓存时间间隔，15分钟"""
-
-def get_cache_file(username: str) -> Path:
-    """返回缓存文件路径，按用户名区分"""
-    return Path(__file__).with_name(f"copilot_usage_cache_{username}.json")
-
-
-def load_cached_data(username: str):
-    """从缓存文件中加载数据"""
-    API_CACHE_FILE = get_cache_file(username)
-
+def get_copilot_data(username: str, token: str, period: date):
+    """独立读取配额和账单。配额不可用时保留账单。"""
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "Authorization": f"Bearer {token.strip()}",
+        "X-GitHub-Api-Version": "2026-03-10",
+    }
+    quota = None
     try:
-        cached = json.loads(API_CACHE_FILE.read_text(encoding="utf-8"))
-        cached_at = datetime.fromisoformat(cached["cached_at"])
-        if datetime.now(timezone.utc) - cached_at >= CACHE_TTL:
-            return None
-        return cached["data"], cached["usage_data"]
-    except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError):
-        return None
-
-
-def fetch_api_data(username: str, token: str):
-    """获取 API 数据并缓存"""
-    try:
-        API_CACHE_FILE = get_cache_file(username)
-
-        Headers = {
-            "Accept": "application/json",
-            "Authorization": f"Bearer {token.strip()}",
-            "X-GitHub-Api-Version": "2026-03-10",
-        }
         # `quota_snapshots` 是 Copilot UI 使用的数据源。
-        # logger.info("发起请求：GET https://api.github.com/copilot_internal/user")
         response = requests.get(
             "https://api.github.com/copilot_internal/user",
-            headers=Headers,
-            timeout=30,
+            headers=headers,
+            timeout=10,
         )
-        if not response.ok:
-            response.raise_for_status()
-        data = response.json()
+        response.raise_for_status()
+        quota = calculate_quota_status(response.json())
+    except (requests.RequestException, ValueError, TypeError, AttributeError) as error:
+        logger.warning("GitHub 配额暂不可用 (%s)", type(error).__name__)
 
-        # 账单接口提供按模型拆分的实际 AI Credits 消耗。
-        usage_url = f"https://api.github.com/users/{username}/settings/billing/ai_credit/usage"
-        # logger.info(f"发起请求：GET {usage_url}")
-        usage_response = requests.get(
-            usage_url,
-            headers=Headers,
-            params={"year": date.today().year, "month": date.today().month},
-            timeout=30,
-        )
-        if not usage_response.ok:
-            usage_response.raise_for_status()
-        usage_data = usage_response.json()
-
-        API_CACHE_FILE.write_text(
-            json.dumps(
-                {
-                    "cached_at": datetime.now(timezone.utc).isoformat(),
-                    "data": data,
-                    "usage_data": usage_data,
-                },
-                ensure_ascii=False,
-                indent=2,
-            ),
-            encoding="utf-8",
-        )
-
-        logger.info("数据拉取成功，并已更新本地 JSON 缓存")
-        return data, usage_data
-    except requests.exceptions.RequestException:
-        logger.exception("GitHub API 网络请求异常")
-        raise
-    except Exception:
-        logger.exception("处理 GitHub API 数据时发生异常")
-        raise
-
-
-def get_copilot_data(force_refresh=False,username:str="",token:str=""):
-    """获取配额和明细数据，默认优先使用 15 分钟缓存。"""
-    
-    cached_data = None if force_refresh else load_cached_data(username)
-    if cached_data is None:
-        logger.info(f"数据刷新：正在从 GitHub 获取最新数据")
-        return fetch_api_data(username, token)
-    else:
-        logger.info("数据刷新：使用本地缓存数据")
-        return cached_data
+    response = requests.get(
+        f"https://api.github.com/users/{username}/settings/billing/ai_credit/usage",
+        headers=headers,
+        params={"year": period.year, "month": period.month},
+        timeout=30,
+    )
+    response.raise_for_status()
+    usage = response.json()
+    if not isinstance(usage, dict) or not isinstance(usage.get("usageItems"), list):
+        raise ValueError("GitHub 账单用量列表无效")
+    models, total = aggregate_model_usage(usage)
+    return quota, models, total
 
 
 def fetch_daily_usage_backfill(
@@ -180,7 +118,7 @@ def fetch_daily_usage_backfill(
 
             time.sleep(0.5)  # 避免请求过快
         except Exception as e:
-            logger.error(f"回填 {year}-{month:02d}-{day:02d} 数据时出错: {e}")
+            logger.warning("回填日期 %s-%02d-%02d 失败 (%s)", year, month, day, type(e).__name__)
             continue
     logger.info(f"历史数据回填完成，共回填 {len(daily_results)} 天的数据。")
 
