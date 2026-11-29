@@ -18,77 +18,46 @@ from data_service import (
 logger = logging.getLogger(__name__)
 
 def render_dashboard(current_user: str, current_token: str) -> None:
-    # ================= 移动端适配 CSS =================
-    # 修复了移动端顶部工具栏遮挡标题的问题
-
-    # 修复移动端水平溢出与标题过大问题
     st.markdown("""
     <style>
-    /* 全局防横向溢出 */
-    [data-testid="stAppViewContainer"] {
-        overflow-x: hidden;
+    .st-key-quota_overview [data-testid="stMetricValue"] {
+        font-size: clamp(2rem, 7vw, 3rem);
+        font-weight: 700;
+        font-variant-numeric: tabular-nums;
     }
-
-    /* 卡片化容器 (新增：给所有内容块加圆角、白底和微阴影) */
-    [data-testid="stVerticalBlockBorderWrapper"] {
-        background-color: #ffffff;
-        border-radius: 12px;
-        padding: 20px;
-        box-shadow: 0 4px 12px rgba(0,0,0,0.03);
-        border: 1px solid #f0f2f6;
-    }
-
-    /* 优化原生标题边距 */
-    h2, h3 {
-        margin-top: 0.5rem !important;
-        margin-bottom: 1rem !important;
-    }
-
-    /* 移动端适配 (屏幕宽度 < 768px) */
+    .st-key-usage_actions button { min-height: 44px; }
     @media (max-width: 768px) {
         .stMainBlockContainer {
-            padding-top: 4.5rem !important; 
-            padding-left: 1rem !important;
-            padding-right: 1rem !important;
-            padding-bottom: 1rem !important;
+            padding: 3.25rem 1rem 1.25rem !important;
         }
-        h1 {
-            font-size: 1.4rem !important;
-            line-height: 1.3 !important;
-            margin-top: 0 !important; 
-            margin-bottom: 1rem !important;
-            word-break: break-word;
+        .stMainBlockContainer h1 {
+            font-size: 1.6rem;
+            line-height: 1.2;
+            letter-spacing: -0.02em;
         }
-        h2 { font-size: 1.1rem !important; }
-        h3 { font-size: 1rem !important; }
-
-        /* 趋势图在手机上纵向排列，避免两个图表被压缩。 */
+        .st-key-usage_actions [data-testid="stHorizontalBlock"] {
+            flex-wrap: nowrap;
+            gap: 0.5rem;
+        }
+        .st-key-usage_actions [data-testid="stColumn"] {
+            flex: 1 1 0 !important;
+            min-width: 0;
+        }
         [data-testid="stTabs"] [data-testid="stHorizontalBlock"] {
-            flex-direction: column !important;
-            gap: 1rem !important;
+            flex-direction: column;
+            gap: 1rem;
         }
+        [data-testid="stTabs"] [data-testid="stColumn"] { width: 100%; }
     }
-
-    /* 确保所有图表和表格占满容器宽度，不溢出 */
-    .stPlotlyChart, .stDataFrame, .stTable {
-        width: 100% !important;
-        max-width: 100vw;
-    }
-
     </style>
     """, unsafe_allow_html=True)
-    st.title("🤖 GitHub Copilot 额度监控")
+    st.title("Copilot 用量概览")
 
-
-    # ================= 操作按钮区 =================
-    # 在获取数据之前
-    col1, col_refresh , col_backfill= st.columns([6, 2, 2])
-    with col_refresh:
-        force_refresh = st.button("🔄 刷新数据", width="stretch")
-
-    # 回填历史数据按钮：只记录“意图”，具体执行放到下方独立流程
-    with col_backfill:
-        do_backfill = st.button("📥 回填本月历史数据", width="stretch")
+    # 按钮先收集操作，再按页面顺序更新数据。
+    with st.container(key="usage_actions"):
+        col_refresh, col_backfill = st.columns(2)
+        force_refresh = col_refresh.button("刷新数据", type="primary", width="stretch")
+        do_backfill = col_backfill.button("回填本月", width="stretch")
 
     # ================= 回填历史数据（独立流程） =================
     # 通过 session_state 传递回填结果，回填完成后统一 rerun 一次，
@@ -165,31 +134,29 @@ def render_dashboard(current_user: str, current_token: str) -> None:
     if data.data_source == "offline":
         st.warning(f"GitHub 账单暂不可用，显示历史数据（{data.update_time_str}）。")
     elif data.data_source == "cache":
-        st.info(f"显示会话缓存，采集时间：{data.update_time_str}")
+        st.caption(f"缓存 · 采集于 {data.update_time_str}")
     else:
-        st.success(f"账单采集时间：{data.update_time_str}")
+        st.caption(f"账单采集于 {data.update_time_str}")
 
     if quota_info is None:
         st.warning("配额暂不可用，可继续查看账单用量。")
     else:
-        if quota_info.get("snapshot_date"):
-            st.caption(f"历史配额日期：{quota_info['snapshot_date']}")
-        # 顶部关键指标展示（使用列布局）
-        col1, col2, col3 = st.columns(3)
-        col1.metric("订阅计划", quota_info["plan"].upper())
-        col2.metric("订阅类型", quota_info.get("account_status", "未知账户类型"))
-        included = quota_info["included_credits"]
-        used = quota_info["used_credits"]
-        col3.metric("剩余额度/总额度", f"{quota_info['remaining_credits']}/{included}")
-        st.subheader("额度使用情况")
-        progress = min(1.0, max(0.0, used / included)) if included else 0.0
-        st.progress(progress, text=f"已使用 {used} / {included} Credits")
-        st.info(
-            f"距离额度重置还剩：**{quota_info['remaining_time_text']}**"
-            f" (重置日期: {quota_info['reset_time_text']})"
-        )
-
-    st.divider()
+        with st.container(border=True, key="quota_overview"):
+            included = quota_info["included_credits"]
+            used = quota_info["used_credits"]
+            remaining = quota_info["remaining_credits"]
+            st.metric("剩余额度", f"{remaining:,.2f}".rstrip("0").rstrip("."))
+            progress = min(1.0, max(0.0, used / included)) if included else 0.0
+            st.progress(progress, text=f"已用 {used:,.2f} / {included:,.2f} Credits")
+            st.markdown(
+                f"**重置** · {quota_info['reset_time_text']} · "
+                f"剩余 {quota_info['remaining_time_text']}"
+            )
+            plan = quota_info["plan"].upper()
+            account_type = quota_info.get("account_status", "未知账户类型")
+            st.caption(f"{plan} · {account_type}")
+            if quota_info.get("snapshot_date"):
+                st.caption(f"历史配额日期 · {quota_info['snapshot_date']}")
 
     # ================= 图表与明细展示 =================
     # st.subheader("📈 额度消耗趋势")
@@ -223,7 +190,7 @@ def render_dashboard(current_user: str, current_token: str) -> None:
         })
 
     # 使用 Tabs 折叠杂乱的图表 (新增：让界面更干净)
-    tab1, tab2, tab3 = st.tabs(["📈 消耗趋势图", "📊 模型明细表", "🍩 消耗占比图"])
+    tab1, tab2, tab3 = st.tabs(["趋势", "模型明细", "模型占比"])
 
     # --- Tab 1: 趋势图 ---
     with tab1:
@@ -248,15 +215,10 @@ def render_dashboard(current_user: str, current_token: str) -> None:
                 df_total = pd.DataFrame(total_usage_history, columns=["日期", "账单用量 (Gross Credits)"])
                 df_total["日期"] = pd.to_datetime(df_total["日期"])
                 
-                # 手动生成每 2 天的日期刻度列表
-                if not df_total.empty:
-                    tickvals = pd.date_range(
-                        start=df_total["日期"].min(), 
-                        end=df_total["日期"].max(), 
-                        freq='2D'
-                    ).tolist()
-                else:
-                    tickvals = []
+                start = df_total["日期"].min()
+                end = df_total["日期"].max()
+                step = max(2, ((end - start).days + 5) // 6)
+                tickvals = pd.date_range(start=start, end=end, freq=f"{step}D").tolist()
 
                 # ================= 修改这里：改回折线图 =================
                 fig_total = go.Figure()
@@ -264,21 +226,20 @@ def render_dashboard(current_user: str, current_token: str) -> None:
                     x=df_total["日期"], y=df_total["账单用量 (Gross Credits)"],
                     mode='lines+markers',
                     # 去掉了 shape='spline'，变为直线
-                    line=dict(color='#4A90E2', width=3), 
+                    line=dict(color='#17624F', width=3),
                     # 去掉了 fill='tozeroy' 和 fillcolor，不再填充面积
                     marker=dict(size=6)
                 ))
                 # ========================================================
                 
                 fig_total.update_layout(
-                    # 因为日期竖直显示，需要把底部边距 b 调大，防止日期文字被切掉
-                    margin=dict(l=10, r=10, t=10, b=80), 
-                    height=380,
+                    margin=dict(l=10, r=12, t=10, b=32),
+                    height=320,
                     xaxis=dict(
                         type="date",
-                        tickformat="%Y-%m-%d",
+                        tickformat="%m-%d",
                         tickvals=tickvals,
-                        tickangle=-90,
+                        tickangle=0,
                         showgrid=False,
                         tickfont=dict(size=11)
                     ),
@@ -354,6 +315,13 @@ def render_dashboard(current_user: str, current_token: str) -> None:
                     overflow: hidden;
                     text-overflow: ellipsis;
                     white-space: nowrap;
+                }
+                @media (max-width: 768px) {
+                    .custom-table th, .custom-table td {
+                        padding: 7px 4px;
+                        font-size: 0.82rem;
+                        overflow-wrap: anywhere;
+                    }
                 }
                 .custom-table tbody tr {
                     cursor: pointer;

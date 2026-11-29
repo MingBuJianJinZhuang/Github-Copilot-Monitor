@@ -1,0 +1,10 @@
+[theme]
+baseRadius = "0.75rem"
+buttonRadius = "0.75rem"
+
+[theme.light]
+primaryColor = "#17624F"
+secondaryBackgroundColor = "#F3F8F6"
+
+[theme.dark]
+primaryColor = "#76D6B7"
