@@ -1,0 +1,19 @@
+{
+  "id": "/",
+  "name": "GitHub Copilot Monitor",
+  "short_name": "Copilot Monitor",
+  "description": "Personal GitHub Copilot AI Credits dashboard",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f2f6f3",
+  "theme_color": "#123f35",
+  "icons": [
+    {
+      "src": "/assets/assets/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

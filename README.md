@@ -23,6 +23,7 @@
 .
 ├── backend/
 │   ├── app.py              # Streamlit 入口、登录门禁和页面编排
+│   ├── api_server/         # FastAPI 只读数据服务
 │   ├── dashboard.py        # 页面布局、图表和交互
 │   ├── data_service.py     # 数据获取、缓存和离线降级
 │   ├── api_client.py       # GitHub API 客户端
@@ -30,8 +31,8 @@
 │   ├── database.py         # Supabase 数据访问
 │   ├── authenticate.py     # GitHub 凭证验证
 │   └── logger_setup.py     # 全局日志配置
-├── requirements.txt
-└── 访问令牌.txt             # Token 申请步骤参考
+├── requirements.txt       # Streamlit 依赖
+└── requirements-api.txt   # FastAPI 独立依赖
 ```
 
 ## 运行环境
@@ -55,6 +56,87 @@ python -m pip install -r requirements.txt
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
+
+## 方案 B · FastAPI + PWA 本地运行
+
+方案 B 使用同源部署：FastAPI 同时提供 API 和 `frontend/` 静态文件。浏览器通过服务端 Session Cookie 登录；GitHub Token 和 Supabase Service Role Key 始终只保存在服务端环境变量中。原有 Streamlit 和 Android APK 保持独立，不需要修改其登录流程。
+
+### 1. 安装 API 依赖并准备配置
+
+从项目根目录执行：
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-api.txt
+if (!(Test-Path -LiteralPath '.env')) { Copy-Item -LiteralPath '.env.api.example' -Destination '.env' }
+```
+
+使用交互脚本生成应用密码哈希（脚本不会把明文密码写入文件）：
+
+```powershell
+.\.venv\Scripts\python.exe scripts\create_password_hash.py
+```
+
+把输出的 `COPILOT_MONITOR_PASSWORD_HASH` 写入本地 `.env`。另外生成 Session 签名密钥：
+
+```powershell
+.\.venv\Scripts\python.exe -c "import secrets; print(secrets.token_urlsafe(48))"
+```
+
+将输出填入 `SESSION_SIGNING_SECRET`。再配置 `COPILOT_GITHUB_USERNAME`、`COPILOT_GITHUB_TOKEN`、`SUPABASE_URL` 和 `SUPABASE_SERVICE_ROLE_KEY`。这些值不能提交到 Git，也不能放进前端文件。
+
+本地 HTTP 开发设置：
+
+```dotenv
+SESSION_COOKIE_SECURE=false
+SESSION_DB_PATH=backend/sessions.sqlite3
+SESSION_TTL_SECONDS=604800
+```
+
+仅本地 HTTP 测试使用 `SESSION_COOKIE_SECURE=false`。生产 HTTPS 必须设置为 `true`。Session SQLite 文件应加入忽略规则，不要提交。
+
+### 2. 启动服务
+
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn api_server.main:app --app-dir backend --host 127.0.0.1 --port 8000
+```
+
+打开：
+
+- PWA：<http://127.0.0.1:8000/>
+- 登录状态：<http://127.0.0.1:8000/api/auth/me>
+- Swagger：<http://127.0.0.1:8000/docs>
+
+PWA 登录时输入刚才设置的应用密码。浏览器使用 HttpOnly Session Cookie；CSRF Token 通过独立接口取得，并在登录、退出等写请求中放入 `X-CSRF-Token` 请求头。前端不保存 GitHub Token、Session ID 或长期 API Key。
+
+### 3. API 接口
+
+| 接口 | 认证 | 用途 |
+| --- | --- | --- |
+| `GET /api/health` | 无 | 健康检查 |
+| `GET /api/auth/csrf` | 无 | 初始化 CSRF Cookie 并取得请求 Token |
+| `POST /api/auth/login` | CSRF | 密码登录并创建 Session |
+| `GET /api/auth/me` | 无（只返回状态） | 检查当前 Session |
+| `POST /api/auth/logout` | Session + CSRF | 注销 Session |
+| `GET /api/usage` | Session | 当前额度及模型消耗 |
+| `GET /api/history?year=2026&month=12` | Session | 每日历史记录 |
+
+`quota` 是套餐配额，`billed_credits` 是 GitHub 账单 Gross Credits，两者口径独立。API 查询不会自动写入历史；目前历史快照仍由原有 Streamlit 刷新与回填流程维护。
+
+### 4. 回归测试
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p test_api_server.py -v
+```
+
+测试覆盖健康检查、Session 登录/退出、HttpOnly Cookie、CSRF 校验、错误密码与限流、私有接口访问控制、额度数据和历史查询。
+
+### 5. 云端部署注意事项
+
+- 使用 HTTPS，并设置 `SESSION_COOKIE_SECURE=true`。
+- `SESSION_SIGNING_SECRET` 和密码哈希通过平台 Secrets 配置。
+- SQLite Session 数据库必须放在持久化磁盘上；若使用多实例或无持久化文件系统，应改用共享 Session 存储（例如 Redis/Postgres），不能依赖实例本地 SQLite。
+- 反向代理必须正确传递 Host 和 HTTPS 信息；部署后验证 Cookie 的 Secure 属性。
+- PWA Service Worker 只缓存静态资源，绝不缓存 `/api/` 响应。
 
 ## 创建 GitHub Personal Access Token
 
@@ -221,3 +303,81 @@ SUPABASE_SERVICE_ROLE_KEY = "..."
 - 不要在 issue、截图或聊天记录中粘贴完整 Token。
 - Token 泄露后应立即在 GitHub 设置中撤销并重新生成。
 - 仅授予项目实际需要的最低权限。
+
+
+## PWA Session ??????????
+
+??????? B ?????? `COPILOT_MONITOR_API_KEY` / Swagger Bearer Authorize ?????????? PWA??? PWA ??????????????? Session Cookie?GitHub Token ? Supabase Service Role Key ??????????????
+
+### ????
+
+???????? `.env.api.example` ? `.env`????
+
+- `COPILOT_GITHUB_USERNAME`
+- `COPILOT_GITHUB_TOKEN`
+- `SUPABASE_URL`
+- `SUPABASE_SERVICE_ROLE_KEY`
+- `SESSION_SIGNING_SECRET`??? 32 ?????
+- `COPILOT_MONITOR_PASSWORD_HASH`?????? PBKDF2 ??
+- `SESSION_COOKIE_SECURE=false`????? HTTP ???HTTPS ?????? true
+- `SESSION_DB_PATH`?SQLite Session ???????????????
+
+?? Session ?????
+
+```powershell
+.\.venv\Scripts\python.exe -c "import secrets; print(secrets.token_urlsafe(48))"
+```
+
+?????????????????????????????????
+
+```powershell
+.\.venv\Scripts\python.exe -c "import getpass, sys; sys.path.insert(0, 'backend'); from api_server.security import hash_password; print(hash_password(getpass.getpass('New app password (12+ chars): ')))"
+```
+
+???????? `.env` ? `COPILOT_MONITOR_PASSWORD_HASH`??????? 12 ??????? `.env`??????????? Session ?????? Git?
+
+### ?? PWA
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-api.txt
+.\.venv\Scripts\python.exe -m uvicorn api_server.main:app --app-dir backend --host 127.0.0.1 --port 8000
+```
+
+????? <http://127.0.0.1:8000/>????????????????? HttpOnly Session Cookie?CSRF ?????? CSRF Token ? `X-CSRF-Token` ????PWA ??? GitHub Token?????? Session Cookie ?? localStorage/sessionStorage?
+
+### ????
+
+- `GET /api/auth/csrf`??? CSRF Token ??? CSRF Cookie?
+- `POST /api/auth/login`???????? CSRF ????
+- `GET /api/auth/me`????????
+- `POST /api/auth/logout`????? Session??? CSRF ????
+- `GET /api/usage`?`GET /api/history`??????? Session?
+
+Session ID ??? SQLite ??Cookie ?? HttpOnly?SameSite=Lax??? `SESSION_COOKIE_SECURE` ?? Secure?????????????????????????????????????????????????? Session ???
+
+### PWA ???????
+
+- ??? FastAPI ?????`/`?`/assets/*`?`/manifest.webmanifest`?`/service-worker.js`?
+- Service Worker ???????????? `/api/*` ?????????????????
+- ?? HTTP ??????Android ????? PWA ???? HTTPS?localhost ??????????
+- ????????????????? SQLite Session ????????????????????????????? Session ???
+- ?????? `SESSION_COOKIE_SECURE=true`??? HTTPS??? Host??????????????
+- ??????????????????? SaaS??????????
+
+### ??
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+
+### PWA 手动刷新数据
+
+PWA 仪表盘的刷新按钮调用 `POST /api/refresh`，而不是只重新读取 `GET /api/usage`。该接口要求有效 Session 和 CSRF Token，执行以下流程：
+
+1. 实时调用 GitHub Copilot 配额和 AI Credits 账单接口，不使用 Streamlit 的 15 分钟会话缓存。
+2. 聚合各模型 Gross Credits。
+3. 通过现有 Supabase RPC `save_copilot_usage` 保存当天额度、总账单和模型快照。
+4. 返回本次采集的最新额度和模型明细；前端随后重新读取历史记录，确保图表包含刚保存的快照。
+
+并发刷新时，同一 FastAPI 进程只允许一个刷新任务；重复请求返回 HTTP 409。GitHub 采集失败返回 502；数据采集成功但历史保存失败返回 503，不会显示“刷新成功”。多进程/多实例部署时，当前进程内锁不能跨实例互斥，需改用 Redis 等共享锁。

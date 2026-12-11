@@ -25,3 +25,7 @@ __pycache__/
 # 本地用量缓存与文档备份
 backend/copilot_usage_cache_*.json
 .backup/
+
+# 本地凭据参考与 Android 签名材料
+访问令牌.txt
+android/.signing/

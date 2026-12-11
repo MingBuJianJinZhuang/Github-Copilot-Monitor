@@ -3,7 +3,6 @@ from calendar import monthrange
 from datetime import date, datetime
 from typing import Any
 
-import streamlit as st
 from supabase import Client, create_client
 
 logger = logging.getLogger(__name__)
@@ -16,6 +15,8 @@ def _get_supabase_client() -> Client:
     global _supabase_client
     if _supabase_client is not None:
         return _supabase_client
+
+    import streamlit as st
 
     config = st.secrets
 
@@ -82,9 +83,12 @@ def save_daily_usage(
     quota: dict | None,
     billed_credits: float,
     model_usage: dict,
+    *,
+    client: Client | None = None,
 ):
-    """保存同一采集时间的账单和额度。"""
-    _get_supabase_client().rpc("save_copilot_usage", {
+    """保存同一采集时间的账单和额度；可注入客户端供 FastAPI 使用。"""
+    db_client = client if client is not None else _get_supabase_client()
+    db_client.rpc("save_copilot_usage", {
         "p_username": username,
         "p_snapshots": [{
             "record_date": collected_at.date().isoformat(),
@@ -98,11 +102,14 @@ def save_daily_usage(
     }).execute()
 
 
-def get_total_usage_history(years: int, months: int, username: str):
+def get_total_usage_history(
+    years: int, months: int, username: str, *, client: Client | None = None
+):
     """获取当前用户的总额度历史记录。"""
     first_day = date(years, months, 1).isoformat()
     last_day = date(years, months, monthrange(years, months)[1]).isoformat()
-    response = _get_supabase_client().table("total_daily_usage").select(
+    client = client if client is not None else _get_supabase_client()
+    response = client.table("total_daily_usage").select(
         "record_date,billed_credits"
     ).eq("username", username).not_.is_("billed_credits", "null").gte("record_date", first_day).lte(
         "record_date", last_day
@@ -113,11 +120,14 @@ def get_total_usage_history(years: int, months: int, username: str):
     ]
 
 
-def get_model_usage_history(years: int, months: int, username: str):
+def get_model_usage_history(
+    years: int, months: int, username: str, *, client: Client | None = None
+):
     """获取当前用户的模型用量历史记录。"""
     first_day = date(years, months, 1).isoformat()
     last_day = date(years, months, monthrange(years, months)[1]).isoformat()
-    response = _get_supabase_client().table("model_daily_usage").select(
+    client = client if client is not None else _get_supabase_client()
+    response = client.table("model_daily_usage").select(
         "record_date,model_name,used_credits"
     ).eq("username", username).gte("record_date", first_day).lte(
         "record_date", last_day
