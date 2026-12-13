@@ -1,3 +1,5 @@
+import asyncio
+from datetime import date
 import os
 from pathlib import Path
 import sys
@@ -12,7 +14,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
 import database
 from api_server.main import app
-from api_server import security
+from api_server import main as server, security
+from api_server.schemas import RefreshStatus
 from api_server.security import hash_password
 from core_logic import empty_quota_info
 
@@ -125,7 +128,7 @@ class ApiServerTests(IsolatedAsyncioTestCase):
         quota = empty_quota_info() | {
             "included_credits": 200, "remaining_credits": 183, "used_credits": 17,
         }
-        models = {"test-model": {"gross_quantity": 42, "percentage": 100}}
+        models = {"test-model": {"gross_quantity": 42, "percentage": 100, "token_counts": {"tokenInput": 1200, "tokenOutput": 300}}}
         with patch("api_server.main.get_copilot_data", return_value=(quota, models, 42)) as github:
             response = await self.client.get("/api/usage?username=another-account")
         self.assertEqual(response.status_code, 200)
@@ -133,9 +136,13 @@ class ApiServerTests(IsolatedAsyncioTestCase):
         self.assertEqual(data["quota"]["used_percentage"], 8.5)
         self.assertEqual(data["quota"]["used_credits"], 17)
         self.assertEqual(data["billed_credits"], 42)
-        self.assertEqual(data["models"], [{"name": "test-model", "billed_credits": 42, "percentage": 100}])
+        self.assertEqual(data["models"], [{
+            "name": "test-model", "billed_credits": 42, "percentage": 100,
+            "token_counts": {"tokenInput": 1200, "tokenOutput": 300},
+        }])
         self.assertTrue(data["updated_at"])
         self.assertEqual(github.call_args.args[:2], ("test-user", ENV["COPILOT_GITHUB_TOKEN"]))
+        self.assertTrue(github.call_args.kwargs["include_tokens"])
         self.assertNotIn(ENV["COPILOT_GITHUB_TOKEN"], response.text)
 
     async def test_refresh_collects_and_persists_latest_snapshot(self):
@@ -164,6 +171,67 @@ class ApiServerTests(IsolatedAsyncioTestCase):
         self.assertEqual(args[3], 42)
         self.assertEqual(args[4], {"test-model": 42})
         self.assertIs(kwargs["client"], db)
+
+    async def test_refresh_status_tracks_outcomes_and_ignores_busy_attempts(self):
+        initial = RefreshStatus(auto_enabled=True)
+        with patch.object(server, "_refresh_status", initial):
+            unauthorized = await self.client.get("/api/refresh/status")
+            self.assertEqual(unauthorized.status_code, 401)
+            await self.login()
+            csrf = await self.csrf_token()
+            headers = {"X-CSRF-Token": csrf}
+            initial_response = await self.client.get("/api/refresh/status")
+            self.assertEqual(initial_response.headers["Cache-Control"], "no-store")
+            self.assertEqual(initial_response.json(), initial.model_dump())
+
+            def collect(*args, **kwargs):
+                running = server.refresh_status()
+                self.assertEqual(running.result, "running")
+                self.assertIsNotNone(running.last_attempt_at)
+                return None, {}, 0
+
+            with (
+                patch.object(server, "get_copilot_data", side_effect=collect),
+                patch.object(server, "history_client", return_value=object()),
+                patch.object(database, "save_daily_usage"),
+            ):
+                self.assertEqual((await self.client.post("/api/refresh", headers=headers)).status_code, 200)
+            successful = (await self.client.get("/api/refresh/status")).json()
+            self.assertEqual(successful["result"], "success")
+            self.assertIsNotNone(successful["last_success_at"])
+
+            with patch.object(server, "get_copilot_data", side_effect=requests.ConnectionError("private diagnostic")):
+                self.assertEqual((await self.client.post("/api/refresh", headers=headers)).status_code, 502)
+            failed = (await self.client.get("/api/refresh/status")).json()
+            self.assertEqual(failed["result"], "error")
+            self.assertEqual(failed["last_success_at"], successful["last_success_at"])
+
+            with server._refresh_lock:
+                self.assertEqual((await self.client.post("/api/refresh", headers=headers)).status_code, 409)
+            self.assertEqual((await self.client.get("/api/refresh/status")).json(), failed)
+
+    async def test_scheduled_refresh_failure_reports_next_attempt(self):
+        states = []
+
+        async def sleep(delay):
+            states.append((delay, server.refresh_status()))
+            if len(states) == 2:
+                raise asyncio.CancelledError
+
+        with (
+            patch.object(server, "_refresh_status", RefreshStatus(auto_enabled=True)),
+            patch.object(server.asyncio, "sleep", side_effect=sleep),
+            patch.object(server, "get_copilot_data", side_effect=requests.ConnectionError("private diagnostic")),
+            self.assertRaises(asyncio.CancelledError),
+        ):
+            await server._auto_refresh_loop()
+
+        self.assertEqual(states[0][0], server.AUTO_REFRESH_STARTUP_DELAY_SECONDS)
+        self.assertEqual(states[0][1].result, "never")
+        self.assertIsNotNone(states[0][1].next_refresh_at)
+        self.assertEqual(states[1][0], server.AUTO_REFRESH_INTERVAL_MINUTES * 60)
+        self.assertEqual(states[1][1].result, "error")
+        self.assertGreater(states[1][1].next_refresh_at, states[1][1].last_attempt_at)
 
     async def test_refresh_requires_session_and_csrf(self):
         unauthorized = await self.client.post("/api/refresh", json={})
@@ -211,6 +279,87 @@ class ApiServerTests(IsolatedAsyncioTestCase):
         finally:
             _refresh_lock.release()
         self.assertEqual(response.status_code, 409)
+
+    async def test_backfill_requires_session_and_csrf(self):
+        with patch.object(server, "fetch_daily_usage_backfill") as fetch:
+            response = await self.client.post("/api/history/backfill")
+            self.assertEqual(response.status_code, 401)
+            await self.login()
+            response = await self.client.post("/api/history/backfill")
+            self.assertEqual(response.status_code, 403)
+        fetch.assert_not_called()
+
+    async def test_backfill_accumulates_only_completed_days_in_one_rpc(self):
+        await self.login()
+        headers = {"X-CSRF-Token": await self.csrf_token()}
+        daily = {
+            "2026-12-01": {"total": 12.5, "models": {"model": 12.5}},
+            "2026-12-02": {"total": 0, "models": {}},
+        }
+        db = MagicMock()
+        db.rpc.return_value.execute.return_value.data = 2
+        with (
+            patch.object(server, "date") as calendar,
+            patch.object(server, "fetch_daily_usage_backfill", return_value=daily) as fetch,
+            patch.object(server, "history_client", return_value=db),
+        ):
+            calendar.today.return_value = date(2026, 12, 3)
+            response = await self.client.post("/api/history/backfill", headers=headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        self.assertEqual(response.json(), {"days_checked": 2, "days_saved": 2})
+        fetch.assert_called_once_with("test-user", 2026, 12, ENV["COPILOT_GITHUB_TOKEN"], [1, 2])
+        db.rpc.assert_called_once_with("save_copilot_usage", {
+            "p_username": "test-user",
+            "p_snapshots": [
+                {"record_date": "2026-12-01", "billed_credits": 12.5, "models": {"model": 12.5}},
+                {"record_date": "2026-12-02", "billed_credits": 12.5, "models": {"model": 12.5}},
+            ],
+        })
+
+    async def test_backfill_rejects_wrong_dates_without_writing_any_snapshot(self):
+        await self.login()
+        headers = {"X-CSRF-Token": await self.csrf_token()}
+        daily = {"2026-12-01": {}, "2026-12-03": {}}
+        with (
+            patch.object(server, "date") as calendar,
+            patch.object(server, "fetch_daily_usage_backfill", return_value=daily),
+            patch.object(server, "history_client") as connect,
+        ):
+            calendar.today.return_value = date(2026, 12, 3)
+            response = await self.client.post("/api/history/backfill", headers=headers)
+        self.assertEqual(response.status_code, 502)
+        connect.assert_not_called()
+
+    async def test_backfill_has_no_work_on_first_day_and_rejects_parallel_runs(self):
+        await self.login()
+        headers = {"X-CSRF-Token": await self.csrf_token()}
+        with (
+            patch.object(server, "date") as calendar,
+            patch.object(server, "fetch_daily_usage_backfill") as fetch,
+            patch.object(server, "history_client") as connect,
+        ):
+            calendar.today.return_value = date(2026, 12, 1)
+            response = await self.client.post("/api/history/backfill", headers=headers)
+            with server._backfill_lock:
+                busy = await self.client.post("/api/history/backfill", headers=headers)
+        self.assertEqual(response.json(), {"days_checked": 0, "days_saved": 0})
+        self.assertEqual(busy.status_code, 409)
+        fetch.assert_not_called()
+        connect.assert_not_called()
+
+    async def test_backfill_database_failure_is_sanitized(self):
+        await self.login()
+        headers = {"X-CSRF-Token": await self.csrf_token()}
+        with (
+            patch.object(server, "date") as calendar,
+            patch.object(server, "fetch_daily_usage_backfill", return_value={"2026-12-01": {}}),
+            patch.object(server, "history_client", side_effect=RuntimeError("private diagnostic")),
+        ):
+            calendar.today.return_value = date(2026, 12, 2)
+            response = await self.client.post("/api/history/backfill", headers=headers)
+        self.assertEqual(response.status_code, 503)
+        self.assertNotIn("private diagnostic", response.text)
 
     async def test_missing_quota_does_not_hide_available_billing(self):
         await self.login()

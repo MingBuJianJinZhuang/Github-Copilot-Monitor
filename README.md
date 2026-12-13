@@ -381,3 +381,18 @@ PWA 仪表盘的刷新按钮调用 `POST /api/refresh`，而不是只重新读�
 4. 返回本次采集的最新额度和模型明细；前端随后重新读取历史记录，确保图表包含刚保存的快照。
 
 并发刷新时，同一 FastAPI 进程只允许一个刷新任务；重复请求返回 HTTP 409。GitHub 采集失败返回 502；数据采集成功但历史保存失败返回 503，不会显示“刷新成功”。多进程/多实例部署时，当前进程内锁不能跨实例互斥，需改用 Redis 等共享锁。
+
+
+### 自动定时刷新与桌面快捷启动（Windows）
+
+FastAPI 启动后会在后台自动采集 Copilot 用量并保存当天快照，不需要保持浏览器页面打开。默认首次等待 60 秒，之后每 60 分钟刷新一次。可在 .env 中调整 AUTO_REFRESH_ENABLED、AUTO_REFRESH_INTERVAL_MINUTES 和 AUTO_REFRESH_STARTUP_DELAY_SECONDS。
+
+建议保持单个 Uvicorn worker，避免多个进程重复执行定时任务。自动刷新会更新当天的每日快照，不会把每次小时级采集都另存为独立历史记录。GitHub 或 Supabase 暂时不可用时会记录错误日志，并在下一个周期重试。
+
+双击桌面的 Copilot Monitor 快捷方式，或运行 `scripts/open_copilot_monitor.vbs`。脚本会启动托盘，检查 FastAPI 服务，并在服务就绪后打开 Edge 应用窗口。关闭窗口后，托盘和 FastAPI 继续在后台运行。
+
+右键托盘图标可查看服务状态、打开应用、停止本机服务或退出托盘。「登录 Windows 时启动」可以开启或关闭当前用户的自启。自启只启动托盘和本机服务。
+
+仪表盘「概览」显示刷新结果、上次尝试、最近成功和下次自动刷新时间。已登录的前端通过 `GET /api/refresh/status` 读取当前进程的状态；重启 FastAPI 后，这些状态从头记录。
+
+日志位于 `logs/fastapi.stdout.log` 和 `logs/fastapi.stderr.log`。也可以运行 `scripts/stop_copilot_monitor.ps1` 停止托盘启动的服务。

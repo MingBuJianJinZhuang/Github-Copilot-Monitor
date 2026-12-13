@@ -14,7 +14,10 @@ load_dotenv()
 # 获取当前模块的 logger
 logger = logging.getLogger(__name__)
 
-def get_copilot_data(username: str, token: str, period: date):
+TOKEN_USAGE_START = date(2026, 12, 1)
+
+
+def get_copilot_data(username: str, token: str, period: date, *, include_tokens: bool = False):
     """独立读取配额和账单。配额不可用时保留账单。"""
     headers = {
         "Accept": "application/vnd.github+json",
@@ -44,7 +47,10 @@ def get_copilot_data(username: str, token: str, period: date):
     usage = response.json()
     if not isinstance(usage, dict) or not isinstance(usage.get("usageItems"), list):
         raise ValueError("GitHub 账单用量列表无效")
-    models, total = aggregate_model_usage(usage)
+    models, total = aggregate_model_usage(
+        usage,
+        include_tokens=include_tokens and period.replace(day=1) >= TOKEN_USAGE_START,
+    )
     return quota, models, total
 
 

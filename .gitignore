@@ -16,9 +16,16 @@ __pycache__/
 # 数据库文件（视情况，通常本地数据库不上传）
 *.db
 *.sqlite3
+*.sqlite
+*.db-*
+*.sqlite-*
+*.sqlite3-*
 
 # 环境变量文件（包含敏感信息）
 .env
+.env.*
+!.env.api.example
+!.env.pwa.example
 
 # Streamlit 配置文件（包含敏感信息）
 .streamlit/secrets.toml
@@ -29,3 +36,6 @@ backend/copilot_usage_cache_*.json
 # 本地凭据参考与 Android 签名材料
 访问令牌.txt
 android/.signing/
+
+logs/copilot-api-owner.json
+logs/.copilot-api-owner-*.tmp

@@ -118,35 +118,53 @@ def _get_quota_value(quota: dict, *keys: str) -> float:
     raise ValueError(f"额度记录中缺少字段：{'、'.join(keys)}")
 
 
-def aggregate_model_usage(usage_data: dict):
-    """聚合模型使用量，计算每个模型的总使用量和占比"""
-    models = defaultdict(
-    lambda: {
+TOKEN_USAGE_FIELDS = (
+    "tokenInput",
+    "tokenOutput",
+    "tokenImageInput",
+    "tokenImageOutput",
+    "tokenCacheRead",
+    "tokenCacheWrite",
+)
+
+
+def aggregate_model_usage(usage_data: dict, *, include_tokens: bool = False):
+    """Aggregate Copilot Credits by model, optionally including token categories."""
+    models = defaultdict(lambda: {
         "gross_quantity": 0.0,
         "net_quantity": 0.0,
         "gross_amount": 0.0,
         "net_amount": 0.0,
-    }
-    )
+    })
     field_mapping = {
         "gross_quantity": "grossQuantity",
         "net_quantity": "netQuantity",
         "gross_amount": "grossAmount",
         "net_amount": "netAmount",
     }
+    tokens_by_model = defaultdict(dict)
 
     for item in usage_data.get("usageItems", []):
-            if item.get("product", "").lower() not in {
-                "copilot",
-                "copilot ai credits",
-                "github copilot",
-            }:
-                continue
-    
-            model = item.get("model") or "Unknown model"
-            for field, response_field in field_mapping.items():
-                value = item.get(response_field)
-                models[model][field] += float(value or 0)
+        if item.get("product", "").lower() not in {
+            "copilot", "copilot ai credits", "github copilot",
+        }:
+            continue
+
+        model = item.get("model") or "Unknown model"
+        for field, response_field in field_mapping.items():
+            value = item.get(response_field)
+            models[model][field] += float(value or 0)
+
+        if include_tokens:
+            token_counts = tokens_by_model[model]
+            for field in TOKEN_USAGE_FIELDS:
+                count = item.get(field)
+                running_total = token_counts.get(field, 0)
+                token_counts[field] = (
+                    running_total + count
+                    if running_total is not None and type(count) is int and count >= 0
+                    else None
+                )
 
     total_gross_quantity = sum(stats["gross_quantity"] for stats in models.values())
     total_net_quantity = sum(stats["net_quantity"] for stats in models.values())
@@ -154,23 +172,23 @@ def aggregate_model_usage(usage_data: dict):
     for model, stats in models.items():
         percentage = (
             stats["gross_quantity"] / total_gross_quantity * 100
-            if total_gross_quantity
-            else 0
+            if total_gross_quantity else 0
         )
         net_percentage = (
             stats["net_quantity"] / total_net_quantity * 100
-            if total_net_quantity
-            else 0
+            if total_net_quantity else 0
         )
         result_models[model] = {
             **stats,
             "percentage": percentage,
             "net_percentage": net_percentage,
         }
+        if include_tokens:
+            result_models[model]["token_counts"] = tokens_by_model[model]
 
-    logger.info("模型使用量聚合完成")
+    logger.info("Model usage aggregation completed")
+    return result_models, total_gross_quantity
 
-    return result_models , total_gross_quantity
 
 
 def get_account_status_desc(plan: str, sku: str) -> str:

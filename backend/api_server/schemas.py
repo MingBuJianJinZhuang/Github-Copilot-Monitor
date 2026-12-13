@@ -27,6 +27,7 @@ class BilledModel(BaseModel):
 
 class ModelUsage(BilledModel):
     percentage: FiniteFloat
+    token_counts: dict[str, int | None] | None = None
 
 
 class CurrentUsage(BaseModel):
@@ -34,6 +35,19 @@ class CurrentUsage(BaseModel):
     billed_credits: FiniteFloat
     models: list[ModelUsage]
     updated_at: datetime
+
+
+class RefreshStatus(BaseModel):
+    auto_enabled: bool
+    last_attempt_at: datetime | None = None
+    last_success_at: datetime | None = None
+    next_refresh_at: datetime | None = None
+    result: Literal["never", "running", "success", "error"] = "never"
+
+
+class BackfillResult(BaseModel):
+    days_checked: int
+    days_saved: int
 
 
 class DailyUsage(BaseModel):

@@ -170,7 +170,7 @@ def get_latest_model_usage(username: str, target_date: str):
     ]
 
 
-def backfill_history(daily_results: dict, username: str):
+def backfill_history(daily_results: dict, username: str, *, client: Client | None = None):
     """从月初累计账单用量，整批写入缺失或旧口径日期。"""
     models: dict[str, float] = {}
     snapshots = []
@@ -182,7 +182,8 @@ def backfill_history(daily_results: dict, username: str):
             "billed_credits": sum(models.values()),
             "models": models.copy(),
         })
-    return _get_supabase_client().rpc("save_copilot_usage", {
+    db_client = client if client is not None else _get_supabase_client()
+    return db_client.rpc("save_copilot_usage", {
         "p_username": username,
         "p_snapshots": snapshots,
     }).execute().data
